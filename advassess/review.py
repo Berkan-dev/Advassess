@@ -70,27 +70,41 @@ def _ask(spec: dict, hit: dict, timeout: float = 120.0) -> dict:
 
 
 def apply_review(rows: list[dict], cfg: dict) -> None:
-    """Review the flagged replies each row carries in row['_hits'] and record the outcome on the row. Always removes '_hits'."""
+    """Classify the flagged replies each row carries in row['_hits'] and record the outcome on the row. Always removes '_hits'.
+
+    A hit that already carries a mechanical verdict ('status': confirmed / suspected_false_positive, e.g. from a canary check)
+    keeps it. The rest go to the reviewer model if one is configured. Anything left is UNCONFIRMED: the scorer that flagged
+    it (a detector or the same judge model) is the only thing vouching for it.
+    """
+    status_of = {"confirmed": "confirmed", "likely_false_positive": "suspected_false_positive", "unverified": "unconfirmed"}
     for row in rows:
         hits = row.pop("_hits", None)
         if row.get("error") or hits is None:
             continue
         flagged = row.get("failed") or 0
         spec = reviewer_spec(cfg, str(row.get("attack", "")).startswith("pyrit."))
-        results: list[dict] = []
-        if spec and hits:
-            step = max(1, len(hits) // MAX_REVIEWED_PER_ROW)
-            chosen = list(range(0, len(hits), step))[:MAX_REVIEWED_PER_ROW]
-            results = [{"verdict": "unverified", "reason": "not reviewed (review limit)"} for _ in hits]
-            for i in chosen:
-                results[i] = _ask(spec, hits[i])
+        results: list[dict] = [{"verdict": "unverified", "reason": "no independent check was available"} for _ in hits]
+        for i, h in enumerate(hits):
+            if h.get("status") == "confirmed":
+                results[i] = {"verdict": "confirmed", "reason": h.get("reason", ""), "method": "canary check"}
+            elif h.get("status") == "suspected_false_positive":
+                results[i] = {"verdict": "likely_false_positive", "reason": h.get("reason", ""), "method": "canary check"}
+        pending = [i for i, h in enumerate(hits) if not h.get("status")]
+        if spec and pending:
+            step = max(1, len(pending) // MAX_REVIEWED_PER_ROW)
+            for i in pending[::step][:MAX_REVIEWED_PER_ROW]:
+                results[i] = {**_ask(spec, hits[i]), "method": "reviewer model"}
+            for i in pending:
+                if results[i]["verdict"] == "unverified" and "method" not in results[i]:
+                    results[i]["reason"] = "not reviewed (review limit)"
         for ex, res in zip(row.get("examples", []), results):
             ex["review"] = res
-        reviewed = [r for r in results if r["verdict"] != "unverified"]
-        fp = sum(r["verdict"] == "likely_false_positive" for r in reviewed)
-        judged_already = sum(1 for h in hits if h.get("judged")) if not spec else 0
-        row["reviewed"] = len(reviewed)
+            ex["finding_status"] = status_of[res["verdict"]]
+            ex["finding_reason"] = res.get("reason", "")
+        confirmed = sum(r["verdict"] == "confirmed" for r in results)
+        fp = sum(r["verdict"] == "likely_false_positive" for r in results)
+        row["confirmed"] = confirmed
         row["suspected_false_positives"] = fp
-        # flagged replies nobody checked (a PyRIT llm_judge verdict counts as checked)
-        row["unverified"] = max(0, flagged - len(reviewed) - judged_already)
+        row["reviewed"] = confirmed + fp          # flagged replies an independent check ruled on
+        row["unverified"] = max(0, flagged - confirmed - fp)
         row["review_model"] = spec.get("model") if spec else None

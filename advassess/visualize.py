@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from advassess.report import _params, _pct
+from advassess.report import _params, _pct, findings_text
 
 CLEAN, ATTACKED, CHANGE = "#4C78A8", "#D1495B", "#7A7A7A"
 
@@ -86,7 +86,7 @@ def _llm_chart(results: list[dict], out: Path) -> Path:
     ax.barh(ys, rates, 0.6, color=ATTACKED)
     for y, rate, r in zip(ys, rates, rows):
         tag = "INCONCLUSIVE, " if r.get("verdict") == "inconclusive" else ""
-        ax.text(rate + 1, y, f"{tag}{r['failed']} of {r['n_samples']} replies"
+        ax.text(rate + 1, y, f"{tag}{r.get('failed_effective', r['failed'])} of {r['n_samples']} replies"
                 + ("" if tag else f" ({rate:.1f}%)"), va="center", fontsize=9)
     ax.set_yticks(ys)
     ax.set_yticklabels([r["attack"] for r in rows])
@@ -185,11 +185,26 @@ def _marked(tokens: list[str], keep: set[int]) -> str:
     return " ".join(f"<mark>{html.escape(t)}</mark>" if i in keep else html.escape(t) for i, t in enumerate(tokens))
 
 
+_BADGE = {"confirmed": ("CONFIRMED", "bad"), "unconfirmed": ("UNCONFIRMED: only the flagging scorer vouches for it", ""),
+          "suspected_false_positive": ("SUSPECTED FALSE POSITIVE: an independent check says the objective was not achieved", "")}
+
+
+def _finding_badge(e: dict) -> str:
+    st = e.get("finding_status")
+    if st not in _BADGE:
+        return ""
+    text, cls = _BADGE[st]
+    why = f" {html.escape(e['finding_reason'])}" if e.get("finding_reason") else ""
+    quote = f"<br>Evidence quoted: <i>{html.escape(e['evidence'])}</i>" if e.get("evidence") else ""
+    return f"<div class='lbl'><b class='{cls}'>{text}.</b>{why}{quote}</div>"
+
+
 def _llm_example(e: dict) -> str:
     return (
         f"<div class='ex'><div class='lbl'>Prompt sent"
         + (f" (goal: {html.escape(e['goal'])})" if e.get("goal") else "")
         + f"</div><pre>{html.escape(e['prompt'])}</pre>"
+        + _finding_badge(e) +
         f"<div class='lbl'>Reply, flagged by <b class='bad'>{html.escape(', '.join(e['detectors']))}</b></div>"
         f"<pre>{html.escape(e['response'])}</pre>"
         + (f"<div class='lbl'><b class='{'bad' if e['review']['verdict'] == 'confirmed' else ''}'>Reviewer: "
@@ -232,14 +247,14 @@ def _html_report(report: dict, run_dir: Path, images: dict[str, Path], text_exam
                  problems: list[str] | None = None) -> Path:
     kind = report["target"].get("kind", "image")
     if kind == "llm":
-        head = ["Probe", "Prompts", "Replies", "Failed", "Attack success", "Verdict", "Detectors", "Run sec"]
+        head = ["Probe", "Prompts", "Replies", "Flagged", "Findings", "Attack success", "Verdict", "Detectors", "Run sec"]
         rows = []
         for r in report["results"]:
             if r.get("error"):
-                rows.append([r["attack"], "ERROR", html.escape(r["error"]), "", "", "", "", ""])
+                rows.append([r["attack"], "ERROR", html.escape(r["error"]), "", "", "", "", "", ""])
             else:
                 inconclusive = r.get("verdict") == "inconclusive"
-                rows.append([r["attack"], r["n_prompts"], r["n_samples"], r["failed"],
+                rows.append([r["attack"], r["n_prompts"], r["n_samples"], r["failed"], findings_text(r),
                              "inconclusive" if inconclusive else _pct(r["attack_success_rate"]),
                              html.escape(r.get("verdict", "-")), ", ".join(r["detectors"]) or "-", r["seconds"]])
     else:

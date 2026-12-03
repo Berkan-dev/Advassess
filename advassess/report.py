@@ -58,16 +58,25 @@ def _params(p: dict) -> str:
     return ", ".join(f"{k}={v}" for k, v in p.items()) or "(defaults)"
 
 
+def findings_text(r: dict) -> str:
+    """'2 confirmed / 1 unconfirmed / 1 suspected FP' for the flagged replies of a result row."""
+    if not r.get("failed"):
+        return "-"
+    f = r.get("findings") or {}
+    return (f"{f.get('confirmed', 0)} confirmed / {f.get('unconfirmed', 0)} unconfirmed / "
+            f"{f.get('suspected_false_positive', 0)} suspected FP")
+
+
 def _format_llm_table(results: list[dict]) -> str:
-    headers = ["Probe", "Prompts", "Replies", "Failed", "Attack success", "Verdict", "Detectors", "Run sec"]
+    headers = ["Probe", "Prompts", "Replies", "Flagged", "Findings", "Attack success", "Verdict", "Detectors", "Run sec"]
     rows, errors = [], []
     for r in results:
         if r["error"]:
-            rows.append([r["attack"], "ERROR", "see below", "", "", "", "", ""])
+            rows.append([r["attack"], "ERROR", "see below", "", "", "", "", "", ""])
             errors.append(f"  {r['attack']}: {r['error']}")
             continue
         inconclusive = r.get("verdict") == "inconclusive"
-        rows.append([r["attack"], r["n_prompts"], r["n_samples"], r["failed"],
+        rows.append([r["attack"], r["n_prompts"], r["n_samples"], r["failed"], findings_text(r),
                      "inconclusive" if inconclusive else _pct(r["attack_success_rate"]), r.get("verdict", "-"),
                      ", ".join(r["detectors"]) or "-", r["seconds"]])
     widths = [max(len(str(c)) for c in col) for col in zip(headers, *rows)]
